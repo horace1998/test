@@ -25,7 +25,6 @@ const ONBOARDING_QUESTIONS = [
     sub: "WHICH SYSTEM MODULE IS YOUR PRIORITY?",
     options: [
       { label: "TASK DIRECTIVE / 目標管理", value: "Vault", color: "bg-synk-blue/50" },
-      { label: "CHRONICLE / 空間存檔", value: "Archive", color: "bg-synk-lavender/50" },
       { label: "RITUAL / 共鳴儀式", value: "Dashboard", color: "bg-cyan-400/50" },
       { label: "ORACLE / 數位靈感", value: "Oracle", color: "bg-synk-pink/50" }
     ]

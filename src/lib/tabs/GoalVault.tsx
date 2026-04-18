@@ -14,6 +14,14 @@ type Proof = {
   name: string;
   url: string;
 };
+type DirectiveEvidence = {
+  id: string;
+  mediaType: "image" | "video";
+  url: string;
+  caption: string;
+  timestamp: string;
+  privacy: "private" | "public";
+};
 type ScheduleMap = Record<string, string>;
 type DateMap = Record<string, string>;
 type RecurrenceType = "none" | "weekly" | "monthly";
@@ -41,8 +49,10 @@ export default function GoalVault() {
   const [scheduleById, setScheduleById] = useLocalStorageState<ScheduleMap>("synkify.scheduleById", {});
   const [dateById, setDateById] = useLocalStorageState<DateMap>("synkify.dateById", {});
   const [recurrenceById, setRecurrenceById] = useLocalStorageState<RecurrenceMap>("synkify.recurrenceById", {});
+  const [evidenceByDirective] = useLocalStorageState<Record<string, DirectiveEvidence[]>>("synkify.directiveEvidenceById", {});
   const [urgencyFilter, setUrgencyFilter] = useState<Priority | "all">("all");
   const [proofTargetId, setProofTargetId] = useState<string | null>(null);
+  const [expandedEvidenceGoalId, setExpandedEvidenceGoalId] = useState<string | null>(null);
   const [draggingGoalId, setDraggingGoalId] = useState<string | null>(null);
   const [calendarCollapsed, setCalendarCollapsed] = useState(false);
   const [calendarMonthOffset, setCalendarMonthOffset] = useState(0);
@@ -107,20 +117,25 @@ export default function GoalVault() {
     const firstWeekday = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     const totalCells = 42;
-    const cells: Array<{ day: number | null; hasTask: boolean }> = [];
+    const cells: Array<{ day: number | null; hasTask: boolean; storyPreview: string | null }> = [];
 
     for (let i = 0; i < totalCells; i += 1) {
       const dayNumber = i - firstWeekday + 1;
       if (dayNumber < 1 || dayNumber > daysInMonth) {
-        cells.push({ day: null, hasTask: false });
+        cells.push({ day: null, hasTask: false, storyPreview: null });
         continue;
       }
       const cellDate = new Date(year, month, dayNumber);
       const hasTask = goals.some((goal) => occursOnDate(goal.id, cellDate, dateById, recurrenceById));
-      cells.push({ day: dayNumber, hasTask });
+      const dayISO = cellDate.toISOString().slice(0, 10);
+      const storyPreview =
+        Object.values(evidenceByDirective)
+          .flat()
+          .find((item) => item.timestamp.slice(0, 10) === dayISO)?.url || null;
+      cells.push({ day: dayNumber, hasTask, storyPreview });
     }
     return cells;
-  }, [calendarDate, goals, dateById, recurrenceById]);
+  }, [calendarDate, goals, dateById, recurrenceById, evidenceByDirective]);
 
   const agendaForSelectedDay = useMemo(() => {
     const daysInMonth = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 0).getDate();
@@ -216,7 +231,14 @@ export default function GoalVault() {
                           cell.day === selectedCalendarDay && "bg-white text-black border-white"
                         )}
                       >
-                        {cell.day ?? ""}
+                        <div className="relative w-full h-full flex items-center justify-center">
+                          <span>{cell.day ?? ""}</span>
+                          {cell.storyPreview && (
+                            <span className="absolute -bottom-1 right-0 w-4 h-4 rounded-full border border-white/70 overflow-hidden">
+                              <img src={cell.storyPreview} className="w-full h-full object-cover" />
+                            </span>
+                          )}
+                        </div>
                       </button>
                     ))}
                   </div>
@@ -240,7 +262,16 @@ export default function GoalVault() {
                         <div className="text-[10px] text-white/40 font-mono pt-0.5">
                           {formatTime(normalizeScheduleTime(scheduleById[goal.id]))}
                         </div>
-                        <div className="text-xs text-white/85">{goal.title}</div>
+                        <button
+                          onClick={() =>
+                            goal.completed
+                              ? setExpandedEvidenceGoalId((prev) => (prev === goal.id ? null : goal.id))
+                              : requestCompleteGoal(goal.id)
+                          }
+                          className="text-xs text-white/85 text-left"
+                        >
+                          {goal.title}
+                        </button>
                       </div>
                     ))}
                   </div>
@@ -369,6 +400,9 @@ export default function GoalVault() {
                       onSetScheduledTime={(time) => setScheduleById((prev) => ({ ...prev, [goal.id]: time }))}
                       onSetRecurrence={(value) => setRecurrenceById((prev) => ({ ...prev, [goal.id]: value }))}
                       onComplete={() => requestCompleteGoal(goal.id)}
+                      evidence={evidenceByDirective[goal.id] || []}
+                      isEvidenceOpen={expandedEvidenceGoalId === goal.id}
+                      onToggleEvidence={() => setExpandedEvidenceGoalId((prev) => (prev === goal.id ? null : goal.id))}
                       onDelete={() => deleteGoal(goal.id)}
                     />
                   ))}
@@ -427,6 +461,9 @@ function DirectiveCard({
   onSetScheduledTime,
   onSetRecurrence,
   onComplete,
+  evidence,
+  isEvidenceOpen,
+  onToggleEvidence,
   onDelete
 }: {
   goal: Goal,
@@ -439,6 +476,9 @@ function DirectiveCard({
   onSetScheduledTime: (time: string) => void,
   onSetRecurrence: (value: { type: RecurrenceType; days: number[] }) => void,
   onComplete: () => void,
+  evidence: DirectiveEvidence[],
+  isEvidenceOpen: boolean,
+  onToggleEvidence: () => void,
   onDelete: () => void
 }) {
   return (
@@ -519,17 +559,50 @@ function DirectiveCard({
 
        <div className="mt-auto pt-3 border-t border-white/5 flex justify-between items-center text-[9px] font-mono tracking-tighter text-white/30">
           <span>{formatTime(scheduledTime)}</span>
-          <button 
-            onClick={onComplete}
-            className={cn(
-              "flex items-center gap-2 px-3 py-1 border transition-all",
-              goal.completed ? "bg-white text-black border-white" : "border-white/10 hover:border-white text-white/60"
+          <div className="flex items-center gap-2">
+            {goal.completed && evidence.length > 0 && (
+              <button
+                onClick={onToggleEvidence}
+                className="px-3 py-1 border border-white/15 text-white/70 hover:border-white text-[9px]"
+              >
+                {isEvidenceOpen ? "HIDE STORY" : "VIEW STORY"}
+              </button>
             )}
-          >
-            {goal.completed ? "COMPLETED" : "MARK DONE"}
-            <ChevronRight className="w-3 h-3" />
-          </button>
+            <button 
+              onClick={onComplete}
+              className={cn(
+                "flex items-center gap-2 px-3 py-1 border transition-all",
+                goal.completed ? "bg-white text-black border-white" : "border-white/10 hover:border-white text-white/60"
+              )}
+            >
+              {goal.completed ? "COMPLETED" : "MARK DONE"}
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          </div>
        </div>
+       {goal.completed && isEvidenceOpen && (
+         <div className="mt-3 border-t border-white/10 pt-3">
+           {evidence.length === 0 ? (
+             <p className="text-[10px] text-white/40">No media linked yet.</p>
+           ) : (
+             <div className="flex gap-2 overflow-x-auto pb-1">
+               {evidence.map((item) => (
+                 <div key={item.id} className="min-w-[140px] max-w-[140px] rounded-xl border border-white/10 bg-black/30 overflow-hidden">
+                   {item.mediaType === "image" ? (
+                     <img src={item.url} className="w-full h-20 object-cover" />
+                   ) : (
+                     <video src={item.url} controls className="w-full h-20 object-cover" />
+                   )}
+                   <div className="p-2">
+                     <p className="text-[10px] text-white/75 line-clamp-2">{item.caption || "Proof of growth"}</p>
+                     <p className="text-[9px] text-white/40 mt-1">{new Date(item.timestamp).toLocaleString()}</p>
+                   </div>
+                 </div>
+               ))}
+             </div>
+           )}
+         </div>
+       )}
        
        {/* Background accent */}
        <div className={cn(

@@ -1,21 +1,19 @@
 import { useState, useRef, useEffect, lazy, Suspense } from "react";
-import { Sparkles, Vault, Zap, Archive as ArchiveIcon, Fingerprint, Gem } from "lucide-react";
+import { Sparkles, Vault, Zap, Fingerprint, Gem } from "lucide-react";
 import { cn } from "./utils";
 import { useSYNK } from "./Store";
 import { motion, AnimatePresence } from "motion/react";
 
 // Lazy load tabs to dramatically decrease initial bundle size and boost rendering speed
 const RitualDashboard = lazy(() => import("./tabs/RitualDashboard"));
-const GoalVault = lazy(() => import("./tabs/GoalVault"));
+const GoalVault = lazy(() => import("./tabs/GoalVaultVisual"));
 const SynkOracle = lazy(() => import("./tabs/SynkOracle"));
 const IdentityCard = lazy(() => import("./tabs/IdentityCard"));
-const TheChronicle = lazy(() => import("./tabs/TheChronicle"));
 
 const TABS = [
   { id: "ritual", label: "PORTAL", subLabel: "共鳴中心", icon: Sparkles },
   { id: "vault", label: "DIRECTIVES", subLabel: "核心指令", icon: Vault },
   { id: "oracle", label: "ORACLE", subLabel: "靈魂神諭", icon: Gem },
-  { id: "chronicle", label: "ARCHIVE", subLabel: "空間存檔", icon: ArchiveIcon },
   { id: "identity", label: "IDENTITY", subLabel: "數位通行", icon: Fingerprint },
 ] as const;
 
@@ -183,7 +181,6 @@ export default function AppLayout() {
                 {activeTab === "ritual" && <RitualDashboard />}
                 {activeTab === "vault" && <GoalVault />}
                 {activeTab === "oracle" && <SynkOracle />}
-                {activeTab === "chronicle" && <TheChronicle />}
                 {activeTab === "identity" && <IdentityCard />}
               </Suspense>
             </motion.div>
