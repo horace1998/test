@@ -1,31 +1,138 @@
-import React, { useState, useEffect } from "react";
+import React, { useMemo, useState } from "react";
 import { useSYNK, GoalType, Goal } from "../Store";
 import { motion, AnimatePresence } from "motion/react";
-import { 
-  Plus, Check, X, Target, Layout, Table, Columns, 
-  Calendar, Clock, ExternalLink, Download, 
-  ChevronRight, StickyNote, BarChart3, Timer,
-  MoreVertical, Trash2
+import {
+  Plus, Target, Layout,
+  ChevronRight, ChevronLeft, ChevronDown,
+  MoreVertical, Trash2, CalendarDays, Upload, Video, X
 } from "lucide-react";
 import { cn } from "../utils";
 
+type Priority = "low" | "medium" | "high";
+type Proof = {
+  kind: "image" | "video";
+  name: string;
+  url: string;
+};
+type ScheduleMap = Record<string, string>;
+type DateMap = Record<string, string>;
+type RecurrenceType = "none" | "weekly" | "monthly";
+type RecurrenceMap = Record<string, { type: RecurrenceType; days: number[] }>;
+
+function useLocalStorageState<T>(key: string, initial: T) {
+  const [value, setValue] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? (JSON.parse(raw) as T) : initial;
+    } catch {
+      return initial;
+    }
+  });
+  React.useEffect(() => {
+    localStorage.setItem(key, JSON.stringify(value));
+  }, [key, value]);
+  return [value, setValue] as const;
+}
+
 export default function GoalVault() {
-  const { goals, addGoal, completeGoal, deleteGoal, bias } = useSYNK();
-  const [newTitle, setNewTitle] = useState("");
-  const [newType, setNewType] = useState<GoalType>("pulse");
-  const [view, setView] = useState<"standard" | "table" | "board">("standard");
-  const [activeTab, setActiveTab] = useState<"track" | "journal">("track");
+  const { goals, addGoal, completeGoal, deleteGoal } = useSYNK();
+  const [priorityById, setPriorityById] = useLocalStorageState<Record<string, Priority>>("synkify.priorityById", {});
+  const [proofById, setProofById] = useLocalStorageState<Record<string, Proof>>("synkify.proofById", {});
+  const [scheduleById, setScheduleById] = useLocalStorageState<ScheduleMap>("synkify.scheduleById", {});
+  const [dateById, setDateById] = useLocalStorageState<DateMap>("synkify.dateById", {});
+  const [recurrenceById, setRecurrenceById] = useLocalStorageState<RecurrenceMap>("synkify.recurrenceById", {});
+  const [urgencyFilter, setUrgencyFilter] = useState<Priority | "all">("all");
+  const [proofTargetId, setProofTargetId] = useState<string | null>(null);
+  const [draggingGoalId, setDraggingGoalId] = useState<string | null>(null);
+  const [calendarCollapsed, setCalendarCollapsed] = useState(false);
+  const [calendarMonthOffset, setCalendarMonthOffset] = useState(0);
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<number>(new Date().getDate());
+  const [showTaskModal, setShowTaskModal] = useState(false);
+  const [draftTaskTitle, setDraftTaskTitle] = useState("");
+  const [draftTaskType, setDraftTaskType] = useState<GoalType>("pulse");
+  const [draftTaskPriority, setDraftTaskPriority] = useState<Priority>("medium");
+  const [draftTaskDate, setDraftTaskDate] = useState<string>(todayISODate());
+  const [draftTaskTime, setDraftTaskTime] = useState("09:00:00");
+  const [draftRecurrenceType, setDraftRecurrenceType] = useState<RecurrenceType>("none");
+  const [draftRecurrenceDays, setDraftRecurrenceDays] = useState<number[]>([]);
 
   const handleAdd = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    addGoal(newTitle, newType);
-    setNewTitle("");
+    if (!draftTaskTitle.trim()) return;
+    addGoal(draftTaskTitle, draftTaskType);
+    const queued = draftTaskTitle.trim();
+    setTimeout(() => {
+      const latest = [...goals].find((g) => g.title === queued);
+      if (!latest) return;
+      setPriorityById((prev) => ({ ...prev, [latest.id]: draftTaskPriority }));
+      setDateById((prev) => ({ ...prev, [latest.id]: draftTaskDate }));
+      setScheduleById((prev) => ({ ...prev, [latest.id]: draftTaskTime }));
+      setRecurrenceById((prev) => ({
+        ...prev,
+        [latest.id]: { type: draftRecurrenceType, days: draftRecurrenceDays },
+      }));
+    }, 50);
+    setDraftTaskTitle("");
+    setDraftTaskType("pulse");
+    setDraftTaskPriority("medium");
+    setDraftTaskDate(todayISODate());
+    setDraftTaskTime("09:00:00");
+    setDraftRecurrenceType("none");
+    setDraftRecurrenceDays([]);
+    setShowTaskModal(false);
   };
 
-  const syncToNotion = () => {
-    console.log("Exporting directives bundle to Notion encrypted vault...");
+  const filteredGoals = useMemo(() => {
+    if (urgencyFilter === "all") return goals;
+    return goals.filter((goal) => (priorityById[goal.id] || "medium") === urgencyFilter);
+  }, [goals, urgencyFilter, priorityById]);
+
+  const requestCompleteGoal = (id: string) => setProofTargetId(id);
+
+  const completeWithProof = (id: string, proof?: Proof) => {
+    if (proof) {
+      setProofById((prev) => ({ ...prev, [id]: proof }));
+    }
+    completeGoal(id);
   };
+
+  const calendarDate = useMemo(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth() + calendarMonthOffset, 1);
+  }, [calendarMonthOffset]);
+
+  const calendarDays = useMemo(() => {
+    const year = calendarDate.getFullYear();
+    const month = calendarDate.getMonth();
+    const firstWeekday = new Date(year, month, 1).getDay();
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const totalCells = 42;
+    const cells: Array<{ day: number | null; hasTask: boolean }> = [];
+
+    for (let i = 0; i < totalCells; i += 1) {
+      const dayNumber = i - firstWeekday + 1;
+      if (dayNumber < 1 || dayNumber > daysInMonth) {
+        cells.push({ day: null, hasTask: false });
+        continue;
+      }
+      const cellDate = new Date(year, month, dayNumber);
+      const hasTask = goals.some((goal) => occursOnDate(goal.id, cellDate, dateById, recurrenceById));
+      cells.push({ day: dayNumber, hasTask });
+    }
+    return cells;
+  }, [calendarDate, goals, dateById, recurrenceById]);
+
+  const agendaForSelectedDay = useMemo(() => {
+    const daysInMonth = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + 1, 0).getDate();
+    const safeDay = Math.min(selectedCalendarDay, daysInMonth);
+    const selectedDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth(), safeDay);
+    const dayGoals = filteredGoals
+      .filter((goal) => occursOnDate(goal.id, selectedDate, dateById, recurrenceById))
+      .sort((a, b) =>
+        normalizeScheduleTime(scheduleById[a.id]).localeCompare(normalizeScheduleTime(scheduleById[b.id])),
+      );
+    return dayGoals;
+  }, [calendarDate, selectedCalendarDay, filteredGoals, dateById, recurrenceById, scheduleById]);
 
   return (
     <div className="w-full h-full flex flex-col p-6 md:p-14 pb-32 overflow-y-auto custom-scrollbar overflow-x-hidden">
@@ -45,214 +152,298 @@ export default function GoalVault() {
             </div>
             
             <div className="flex items-center gap-4">
-               <button 
-                 onClick={syncToNotion}
-                 className="flex items-center gap-2 px-4 py-2 border border-white/10 hover:bg-white/5 text-[10px] text-white/60 uppercase tracking-widest transition-all"
-               >
-                 <ExternalLink className="w-3 h-3" />
-                 SYNC TO NOTION
-               </button>
                <button className="flex items-center justify-center w-10 h-10 border border-white/10 hover:bg-white/5 text-white/40">
                  <MoreVertical className="w-4 h-4" />
                </button>
             </div>
           </div>
 
-          <div className="flex gap-8 border-b border-white/5 pb-2 mt-4">
-             <button 
-               onClick={() => setActiveTab('track')}
-               className={cn(
-                 "text-[10px] uppercase tracking-[0.3em] pb-2 px-1 transition-all",
-                 activeTab === 'track' ? "text-white border-b border-white" : "text-white/20 hover:text-white/50"
-               )}
-             >
-               DIRECTIVES TRACKER
-             </button>
-             <button 
-               onClick={() => setActiveTab('journal')}
-               className={cn(
-                 "text-[10px] uppercase tracking-[0.3em] pb-2 px-1 transition-all",
-                 activeTab === 'journal' ? "text-white border-b border-white" : "text-white/20 hover:text-white/50"
-               )}
-             >
-               NEURAL JOURNAL
-             </button>
-          </div>
         </header>
 
-        {activeTab === 'track' ? (
-          <div className="flex flex-col gap-12">
-            {/* Quick Stats Grid */}
-            <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
-               <div className="bg-white/[0.02] border border-white/5 p-6 flex flex-col gap-2">
-                  <BarChart3 className="w-4 h-4 text-synk-lavender opacity-50" />
-                  <span className="text-[9px] uppercase tracking-widest text-white/30">Total Protocols</span>
-                  <span className="text-2xl font-serif italic text-white">{goals.length}</span>
-               </div>
-               <div className="bg-white/[0.02] border border-white/5 p-6 flex flex-col gap-2">
-                  <Check className="w-4 h-4 text-green-400 opacity-50" />
-                  <span className="text-[9px] uppercase tracking-widest text-white/30">Completed</span>
-                  <span className="text-2xl font-serif italic text-white">{goals.filter(g => g.completed).length}</span>
-               </div>
-               <div className="bg-white/[0.02] border border-white/5 p-6 flex flex-col gap-2">
-                  <Timer className="w-4 h-4 text-synk-pink opacity-50" />
-                  <span className="text-[9px] uppercase tracking-widest text-white/30">Pending Focus</span>
-                  <span className="text-2xl font-serif italic text-white">{goals.filter(g => !g.completed).length}</span>
-               </div>
-               <div className="bg-white/[0.02] border border-white/5 p-6 flex flex-col gap-2 relative group overflow-hidden">
-                  <Clock className="w-4 h-4 text-synk-blue opacity-50" />
-                  <span className="text-[9px] uppercase tracking-widest text-white/30">System Time</span>
-                  <span className="text-2xl font-serif italic text-white">{new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                  <div className="absolute inset-0 bg-synk-blue/5 translate-y-full group-hover:translate-y-0 transition-transform duration-500" />
-               </div>
-            </div>
-
-            {/* View Switcher & Actions */}
-            <div className="flex flex-col md:flex-row justify-between items-center gap-6 bg-white/[0.02] border border-white/5 p-4 rounded-lg">
-               <div className="flex items-center gap-2">
-                  {(["standard", "table", "board"] as const).map((v) => (
-                    <button 
-                      key={v}
-                      onClick={() => setView(v)}
-                      className={cn(
-                        "px-4 py-2 text-[10px] uppercase tracking-widest rounded transition-all flex items-center gap-2",
-                        view === v ? "bg-white text-black font-bold" : "text-white/40 hover:bg-white/5"
-                      )}
-                    >
-                      {v === 'standard' && <StickyNote className="w-3 h-3" />}
-                      {v === 'table' && <Table className="w-3 h-3" />}
-                      {v === 'board' && <Columns className="w-3 h-3" />}
-                      {v}
-                    </button>
-                  ))}
-               </div>
-
-               <form onSubmit={handleAdd} className="flex-1 flex gap-2 w-full md:max-w-md">
-                 <input 
-                   type="text" 
-                   value={newTitle}
-                   onChange={(e) => setNewTitle(e.target.value)}
-                   placeholder="Add a new directive..."
-                   className="flex-1 bg-black/40 border border-white/10 px-4 py-2 text-xs text-white focus:border-white/30 outline-none"
-                 />
-                 <button type="submit" className="bg-white text-black p-2 hover:bg-synk-lavender transition-all">
-                   <Plus className="w-4 h-4" />
-                 </button>
-               </form>
-            </div>
-
-            {/* Conditional Views */}
-            <AnimatePresence mode="wait">
-              {view === "standard" && (
-                <motion.div 
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                  className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"
+        <div className="flex flex-col gap-12">
+          <section className="flex flex-col gap-6">
+            <div className="flex items-center justify-between gap-4 text-white/60">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-4 h-4" />
+                <p className="text-[10px] uppercase tracking-[0.3em]">Deadline Calendar</p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setCalendarMonthOffset((prev) => prev - 1)}
+                  className="w-8 h-8 border border-white/10 flex items-center justify-center hover:bg-white/5 transition-colors"
+                  aria-label="Previous month"
                 >
-                  {goals.map(goal => (
-                    <DirectiveCard key={goal.id} goal={goal} onComplete={() => completeGoal(goal.id)} onDelete={() => deleteGoal(goal.id)} />
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <p className="text-[10px] uppercase tracking-[0.3em] min-w-[130px] text-center">
+                  {calendarDate.toLocaleString(undefined, { month: "long", year: "numeric" })}
+                </p>
+                <button
+                  onClick={() => setCalendarMonthOffset((prev) => prev + 1)}
+                  className="w-8 h-8 border border-white/10 flex items-center justify-center hover:bg-white/5 transition-colors"
+                  aria-label="Next month"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => setCalendarCollapsed((prev) => !prev)}
+                  className="ml-2 px-3 h-8 border border-white/10 flex items-center gap-2 text-[9px] uppercase tracking-[0.2em] hover:bg-white/5 transition-colors"
+                >
+                  <ChevronDown className={cn("w-3 h-3 transition-transform", calendarCollapsed && "-rotate-90")} />
+                  {calendarCollapsed ? "Expand" : "Collapse"}
+                </button>
+              </div>
+            </div>
+            {!calendarCollapsed && (
+              <div className="grid grid-cols-1 xl:grid-cols-[360px_1fr] gap-4">
+                <div className="bg-white/[0.02] border border-white/10 rounded-3xl p-4">
+                  <div className="grid grid-cols-7 gap-2 mb-2">
+                    {["S", "M", "T", "W", "T", "F", "S"].map((day) => (
+                      <div key={day} className="text-[10px] uppercase tracking-widest text-white/30 text-center py-1">{day}</div>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-7 gap-2">
+                    {calendarDays.map((cell, idx) => (
+                      <button
+                        key={idx}
+                        disabled={!cell.day}
+                        onClick={() => cell.day && setSelectedCalendarDay(cell.day)}
+                        className={cn(
+                          "h-10 rounded-xl text-xs border transition-all",
+                          !cell.day && "opacity-0 pointer-events-none",
+                          cell.day && "border-white/8 text-white/70 hover:border-white/30",
+                          cell.hasTask && "bg-synk-lavender/10 border-synk-lavender/30",
+                          cell.day === selectedCalendarDay && "bg-white text-black border-white"
+                        )}
+                      >
+                        {cell.day ?? ""}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="bg-white/[0.02] border border-white/10 rounded-3xl p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <p className="text-[11px] uppercase tracking-[0.25em] text-white/50">
+                      Agenda for {calendarDate.toLocaleString(undefined, { month: "short" })} {selectedCalendarDay}
+                    </p>
+                    <p className="text-[10px] text-white/30">{agendaForSelectedDay.length} tasks</p>
+                  </div>
+                  <div className="space-y-2">
+                    {agendaForSelectedDay.length === 0 && (
+                      <div className="text-xs text-white/35 border border-dashed border-white/10 rounded-xl p-3">
+                        No tasks on this day yet. Assign day/hour from task cards or timeline.
+                      </div>
+                    )}
+                    {agendaForSelectedDay.map((goal) => (
+                      <div key={goal.id} className="grid grid-cols-[70px_1fr] gap-3 border border-white/8 rounded-xl p-3">
+                        <div className="text-[10px] text-white/40 font-mono pt-0.5">
+                          {formatTime(normalizeScheduleTime(scheduleById[goal.id]))}
+                        </div>
+                        <div className="text-xs text-white/85">{goal.title}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+          </section>
+
+          <section className="flex flex-col gap-6">
+            <div className="flex items-center gap-2 text-white/60">
+              <Target className="w-4 h-4" />
+              <p className="text-[10px] uppercase tracking-[0.3em]">Directives Tracker</p>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-2xl border border-blue-300/20 bg-blue-400/10 p-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/50">Tasks</p>
+                <p className="text-3xl font-semibold mt-1">{goals.length}</p>
+              </div>
+              <div className="rounded-2xl border border-emerald-300/20 bg-emerald-400/10 p-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/50">Completed</p>
+                <p className="text-3xl font-semibold mt-1">{goals.filter((g) => g.completed).length}</p>
+              </div>
+              <div className="rounded-2xl border border-amber-300/20 bg-amber-400/10 p-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/50">Pending</p>
+                <p className="text-3xl font-semibold mt-1">{goals.filter((g) => !g.completed).length}</p>
+              </div>
+              <div className="rounded-2xl border border-violet-300/20 bg-violet-400/10 p-4">
+                <p className="text-[10px] uppercase tracking-widest text-white/50">Completion</p>
+                <p className="text-3xl font-semibold mt-1">
+                  {goals.length ? Math.round((goals.filter((g) => g.completed).length / goals.length) * 100) : 0}%
+                </p>
+              </div>
+            </div>
+
+            <div className="grid xl:grid-cols-[1.45fr_1fr] gap-4">
+              <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                <div className="flex flex-wrap gap-2 justify-between mb-4">
+                  <p className="text-[10px] uppercase tracking-[0.25em] text-white/50">Project Timeline</p>
+                  <div className="flex gap-1">
+                    {(["all", "high", "medium", "low"] as const).map((filter) => (
+                      <button
+                        key={filter}
+                        onClick={() => setUrgencyFilter(filter)}
+                        className={cn(
+                          "px-2 py-1 text-[9px] uppercase tracking-widest rounded-full border",
+                          urgencyFilter === filter ? "border-white/40 text-white" : "border-white/10 text-white/40",
+                        )}
+                      >
+                        {filter}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {Array.from({ length: 14 }).map((_, idx) => {
+                  const hour = idx + 8;
+                  const timelineDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth(), selectedCalendarDay);
+                  const tasks = filteredGoals.filter((goal) => {
+                    const taskTime = normalizeScheduleTime(scheduleById[goal.id]);
+                    return occursOnDate(goal.id, timelineDate, dateById, recurrenceById) && taskTime.startsWith(`${String(hour).padStart(2, "0")}:`);
+                  });
+                  return (
+                    <div
+                      key={hour}
+                      className="grid grid-cols-[76px_1fr] gap-3 border-t border-white/5 py-2"
+                      onDragOver={(e) => e.preventDefault()}
+                      onDrop={() => {
+                        if (!draggingGoalId) return;
+                        setScheduleById((prev) => ({ ...prev, [draggingGoalId]: `${String(hour).padStart(2, "0")}:00:00` }));
+                        setDateById((prev) => ({
+                          ...prev,
+                          [draggingGoalId]: isoForDisplayedDate(calendarDate, selectedCalendarDay),
+                        }));
+                        setRecurrenceById((prev) => ({
+                          ...prev,
+                          [draggingGoalId]: { type: "none", days: [] },
+                        }));
+                        setDraggingGoalId(null);
+                      }}
+                    >
+                      <div className="text-[10px] text-white/35 font-mono">{formatHour(hour)}</div>
+                      <div className="flex flex-wrap gap-2">
+                        {tasks.map((goal) => (
+                          <button
+                            key={goal.id}
+                            draggable
+                            onDragStart={() => setDraggingGoalId(goal.id)}
+                            onClick={() => requestCompleteGoal(goal.id)}
+                            className={cn(
+                              "px-2 py-1 text-[10px] rounded-lg border text-left",
+                              goal.completed
+                                ? "border-emerald-300/40 bg-emerald-400/10 text-emerald-200"
+                                : "border-white/15 bg-white/5 text-white/80"
+                            )}
+                          >
+                            {goal.title}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-2xl border border-white/10 bg-white/[0.02] p-4">
+                <div className="flex items-center justify-between mb-3">
+                  <p className="text-[10px] uppercase tracking-[0.25em] text-white/50">Task Manager</p>
+                  <button
+                    onClick={() => setShowTaskModal(true)}
+                    className="w-8 h-8 rounded-lg bg-white text-black flex items-center justify-center"
+                    aria-label="Add new task"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="max-h-[430px] overflow-y-auto space-y-2 pr-1">
+                  {filteredGoals.map((goal) => (
+                    <DirectiveCard
+                      key={goal.id}
+                      goal={goal}
+                      priority={priorityById[goal.id] || "medium"}
+                      scheduledDate={normalizeTaskDate(dateById[goal.id])}
+                      scheduledTime={normalizeScheduleTime(scheduleById[goal.id])}
+                      recurrence={recurrenceById[goal.id] ?? { type: "none", days: [] }}
+                      onSetPriority={(p) => setPriorityById((prev) => ({ ...prev, [goal.id]: p }))}
+                      onSetScheduledDate={(date) => setDateById((prev) => ({ ...prev, [goal.id]: normalizeTaskDate(date) }))}
+                      onSetScheduledTime={(time) => setScheduleById((prev) => ({ ...prev, [goal.id]: time }))}
+                      onSetRecurrence={(value) => setRecurrenceById((prev) => ({ ...prev, [goal.id]: value }))}
+                      onComplete={() => requestCompleteGoal(goal.id)}
+                      onDelete={() => deleteGoal(goal.id)}
+                    />
                   ))}
                   {goals.length === 0 && <EmptyVault />}
-                </motion.div>
-              )}
+                </div>
+              </div>
+            </div>
+          </section>
 
-              {view === "table" && (
-                <motion.div 
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                  className="bg-black/20 border border-white/10 rounded-lg overflow-hidden"
-                >
-                  <div className="grid grid-cols-[40px_1fr_120px_120px_100px_40px] gap-4 p-4 border-b border-white/10 text-[9px] uppercase tracking-widest text-white/30 font-mono">
-                    <div></div>
-                    <div>Name</div>
-                    <div>Phase</div>
-                    <div>Date Added</div>
-                    <div>Status</div>
-                    <div></div>
-                  </div>
-                  {goals.map(goal => (
-                    <div key={goal.id} className="grid grid-cols-[40px_1fr_120px_120px_100px_40px] gap-4 p-4 border-b border-white/5 items-center hover:bg-white/5 transition-colors group">
-                       <button onClick={() => completeGoal(goal.id)} className={cn("w-4 h-4 border transition-all", goal.completed ? "bg-white border-white" : "border-white/20")}>
-                         {goal.completed && <Check className="w-3 h-3 text-black" />}
-                       </button>
-                       <div className={cn("text-sm text-white/80 group-hover:text-white truncate", goal.completed && "line-through text-white/30")}>{goal.title}</div>
-                       <div className="text-[10px] text-white/40 font-mono uppercase tracking-tighter">{goal.type}</div>
-                       <div className="text-[10px] text-white/40 font-mono italic">04.17.2026</div>
-                       <div>
-                          <span className={cn(
-                            "text-[8px] px-2 py-0.5 rounded tracking-tighter font-bold uppercase",
-                            goal.completed ? "bg-green-500/10 text-green-400" : "bg-yellow-500/10 text-yellow-500"
-                          )}>
-                             {goal.completed ? "SYNCHRONIZED" : "PENDING"}
-                          </span>
-                       </div>
-                       <button onClick={() => deleteGoal(goal.id)} className="text-white/10 hover:text-synk-pink transition-colors">
-                         <Trash2 className="w-3 h-3" />
-                       </button>
-                    </div>
-                  ))}
-                </motion.div>
-              )}
-
-              {view === "board" && (
-                <motion.div 
-                  initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-                  className="grid grid-cols-1 md:grid-cols-3 gap-8"
-                >
-                  {(["pulse", "orbit", "galaxy"] as GoalType[]).map(type => (
-                    <div key={type} className="flex flex-col gap-6">
-                       <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                          <h4 className="text-[10px] font-bold uppercase tracking-[0.3em] text-white/60 flex items-center gap-3">
-                            <span className={cn("w-1.5 h-1.5 rounded-full", type === 'pulse' ? 'bg-synk-pink' : type === 'orbit' ? 'bg-synk-blue' : 'bg-synk-lavender')} />
-                            {type} MODE
-                          </h4>
-                          <span className="text-[9px] font-mono text-white/20">{goals.filter(g => g.type === type).length}</span>
-                       </div>
-                       <div className="flex flex-col gap-4">
-                          {goals.filter(g => g.type === type).map(goal => (
-                            <div key={goal.id} className="bg-white/[0.03] border border-white/10 p-4 hover:border-white/30 transition-all rounded-sm group relative">
-                               <div className={cn("text-xs text-white/80 transition-all mb-4", goal.completed && "line-through text-white/30")}>
-                                  {goal.title}
-                               </div>
-                               <div className="flex justify-between items-center">
-                                  <button onClick={() => completeGoal(goal.id)} className="text-[9px] uppercase tracking-widest text-white/40 hover:text-white">
-                                    {goal.completed ? "REVERT" : "EXECUTE"}
-                                  </button>
-                                  <button onClick={() => deleteGoal(goal.id)} className="text-white/5 group-hover:text-synk-pink transition-colors">
-                                    <Trash2 className="w-3 h-3" />
-                                  </button>
-                               </div>
-                            </div>
-                          ))}
-                          <button className="py-4 border border-dashed border-white/5 text-[9px] uppercase tracking-widest text-white/10 hover:text-white/30 transition-all">
-                             + ADD NEW
-                          </button>
-                       </div>
-                    </div>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        ) : (
-          <div className="py-20 flex flex-col items-center gap-10">
-             <div className="flex flex-col items-center gap-4 text-center">
-                <StickyNote className="w-12 h-12 text-white/10 mb-4" />
-                <h2 className="text-3xl font-serif italic text-white/80">Neural Journaling</h2>
-                <p className="max-w-md text-sm text-white/40 leading-relaxed font-serif italic">The journal is currently undergoing architectural restructuring to better support multidimensional thought archiving. Check back after the next system sync.</p>
-             </div>
-             <button className="bg-white text-black px-10 py-4 text-[10px] font-bold uppercase tracking-[0.4em] hover:bg-synk-lavender transition-all">
-                REQUEST DEV ACCESS
-             </button>
-          </div>
-        )}
+        </div>
       </div>
+
+      <AnimatePresence>
+        {showTaskModal && (
+          <TaskCreateModal
+            draftTaskTitle={draftTaskTitle}
+            setDraftTaskTitle={setDraftTaskTitle}
+            draftTaskType={draftTaskType}
+            setDraftTaskType={setDraftTaskType}
+            draftTaskPriority={draftTaskPriority}
+            setDraftTaskPriority={setDraftTaskPriority}
+            draftTaskDate={draftTaskDate}
+            setDraftTaskDate={setDraftTaskDate}
+            draftTaskTime={draftTaskTime}
+            setDraftTaskTime={setDraftTaskTime}
+            draftRecurrenceType={draftRecurrenceType}
+            setDraftRecurrenceType={setDraftRecurrenceType}
+            draftRecurrenceDays={draftRecurrenceDays}
+            setDraftRecurrenceDays={setDraftRecurrenceDays}
+            onCancel={() => setShowTaskModal(false)}
+            onSubmit={handleAdd}
+          />
+        )}
+        {proofTargetId && (
+          <ProofModal
+            onClose={() => setProofTargetId(null)}
+            onSubmit={(proof) => {
+              completeWithProof(proofTargetId, proof);
+              setProofTargetId(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }
 
-function DirectiveCard({ goal, onComplete, onDelete }: { goal: Goal, onComplete: () => void, onDelete: () => void }) {
+function DirectiveCard({
+  goal,
+  priority,
+  scheduledDate,
+  scheduledTime,
+  recurrence,
+  onSetPriority,
+  onSetScheduledDate,
+  onSetScheduledTime,
+  onSetRecurrence,
+  onComplete,
+  onDelete
+}: {
+  goal: Goal,
+  priority: Priority,
+  scheduledDate: string,
+  scheduledTime: string,
+  recurrence: { type: RecurrenceType; days: number[] },
+  onSetPriority: (p: Priority) => void,
+  onSetScheduledDate: (date: string) => void,
+  onSetScheduledTime: (time: string) => void,
+  onSetRecurrence: (value: { type: RecurrenceType; days: number[] }) => void,
+  onComplete: () => void,
+  onDelete: () => void
+}) {
   return (
     <div className={cn(
-      "group relative flex flex-col gap-6 p-8 bg-white/[0.02] border border-white/5 hover:border-white/20 transition-all duration-500 rounded-sm overflow-hidden",
+      "group relative flex flex-col gap-3 p-4 bg-white/[0.02] border border-white/5 hover:border-white/20 transition-all duration-500 rounded-xl overflow-hidden",
       goal.completed && "opacity-40"
     )}>
        <div className="flex justify-between items-start">
@@ -264,17 +455,70 @@ function DirectiveCard({ goal, onComplete, onDelete }: { goal: Goal, onComplete:
           )}>
             PHASE {goal.type.toUpperCase()}
           </div>
+          <select
+            value={priority}
+            onChange={(e) => onSetPriority(e.target.value as Priority)}
+            className="bg-black/40 border border-white/10 text-[9px] uppercase tracking-widest text-white/70 px-2 py-1"
+          >
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
           <button onClick={onDelete} className="text-white/5 group-hover:text-synk-pink transition-colors">
             <Trash2 className="w-4 h-4" />
           </button>
        </div>
        
-       <h3 className={cn("text-xl font-serif italic text-white/90 leading-tight", goal.completed && "line-through")}>
+      <h3 className={cn("text-sm font-serif italic text-white/90 leading-tight", goal.completed && "line-through")}>
           {goal.title}
        </h3>
-       
-       <div className="mt-auto pt-6 border-t border-white/5 flex justify-between items-center text-[9px] font-mono tracking-tighter text-white/30">
-          <span>CREATED: 04.17.26</span>
+
+       <div className="grid grid-cols-2 gap-2 text-[10px]">
+          <input
+            type="date"
+            value={scheduledDate}
+            onChange={(e) => onSetScheduledDate(e.target.value)}
+            className="bg-black/40 border border-white/10 text-white/70 px-2 py-1.5"
+          />
+          <input
+            type="time"
+            step={1}
+            value={scheduledTime}
+            onChange={(e) => onSetScheduledTime(e.target.value.length === 5 ? `${e.target.value}:00` : e.target.value)}
+            className="bg-black/40 border border-white/10 text-white/70 px-2 py-1.5"
+          />
+       </div>
+       <div className="grid grid-cols-[110px_1fr] gap-2 text-[10px]">
+         <select
+           value={recurrence.type}
+           onChange={(e) => onSetRecurrence({ type: e.target.value as RecurrenceType, days: [] })}
+           className="bg-black/40 border border-white/10 text-white/70 px-2 py-1.5"
+         >
+           <option value="none">once</option>
+           <option value="weekly">weekly</option>
+           <option value="monthly">monthly</option>
+         </select>
+         {recurrence.type !== "none" && (
+           <input
+             type="text"
+             value={recurrence.days.join(",")}
+             onChange={(e) =>
+               onSetRecurrence({
+                 ...recurrence,
+                 days: e.target.value
+                   .split(",")
+                   .map((v) => Number(v.trim()))
+                   .filter((v) => Number.isFinite(v) && v >= 0 && v <= (recurrence.type === "weekly" ? 6 : 31)),
+               })
+             }
+             placeholder={recurrence.type === "weekly" ? "Weekdays 0-6 (e.g. 1,3,5)" : "Month days 1-31 (e.g. 1,15)"}
+             className="bg-black/40 border border-white/10 text-white/70 px-2 py-1.5"
+           />
+         )}
+       </div>
+
+       <div className="mt-auto pt-3 border-t border-white/5 flex justify-between items-center text-[9px] font-mono tracking-tighter text-white/30">
+          <span>{formatTime(scheduledTime)}</span>
           <button 
             onClick={onComplete}
             className={cn(
@@ -296,6 +540,124 @@ function DirectiveCard({ goal, onComplete, onDelete }: { goal: Goal, onComplete:
   );
 }
 
+function TaskCreateModal({
+  draftTaskTitle,
+  setDraftTaskTitle,
+  draftTaskType,
+  setDraftTaskType,
+  draftTaskPriority,
+  setDraftTaskPriority,
+  draftTaskDate,
+  setDraftTaskDate,
+  draftTaskTime,
+  setDraftTaskTime,
+  draftRecurrenceType,
+  setDraftRecurrenceType,
+  draftRecurrenceDays,
+  setDraftRecurrenceDays,
+  onCancel,
+  onSubmit,
+}: {
+  draftTaskTitle: string;
+  setDraftTaskTitle: (v: string) => void;
+  draftTaskType: GoalType;
+  setDraftTaskType: (v: GoalType) => void;
+  draftTaskPriority: Priority;
+  setDraftTaskPriority: (v: Priority) => void;
+  draftTaskDate: string;
+  setDraftTaskDate: (v: string) => void;
+  draftTaskTime: string;
+  setDraftTaskTime: (v: string) => void;
+  draftRecurrenceType: RecurrenceType;
+  setDraftRecurrenceType: (v: RecurrenceType) => void;
+  draftRecurrenceDays: number[];
+  setDraftRecurrenceDays: (v: number[]) => void;
+  onCancel: () => void;
+  onSubmit: (e: React.FormEvent) => void;
+}) {
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
+    >
+      <form onSubmit={onSubmit} className="w-full max-w-lg bg-black border border-white/20 p-6 rounded-2xl space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xl font-serif italic text-white">New Task</h3>
+          <button type="button" onClick={onCancel} className="text-white/50 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        <input
+          value={draftTaskTitle}
+          onChange={(e) => setDraftTaskTitle(e.target.value)}
+          placeholder="Task title"
+          className="w-full bg-black/40 border border-white/10 px-3 py-2 text-sm text-white rounded-lg"
+        />
+        <div className="grid grid-cols-2 gap-2">
+          <select value={draftTaskType} onChange={(e) => setDraftTaskType(e.target.value as GoalType)} className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg">
+            <option value="pulse">pulse</option>
+            <option value="orbit">orbit</option>
+            <option value="galaxy">galaxy</option>
+          </select>
+          <select value={draftTaskPriority} onChange={(e) => setDraftTaskPriority(e.target.value as Priority)} className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg">
+            <option value="high">high</option>
+            <option value="medium">medium</option>
+            <option value="low">low</option>
+          </select>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            type="date"
+            value={draftTaskDate}
+            onChange={(e) => setDraftTaskDate(e.target.value)}
+            className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg"
+          />
+          <input
+            type="time"
+            step={1}
+            value={draftTaskTime}
+            onChange={(e) => setDraftTaskTime(e.target.value.length === 5 ? `${e.target.value}:00` : e.target.value)}
+            className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg"
+          />
+        </div>
+        <div className="grid grid-cols-[110px_1fr] gap-2">
+          <select
+            value={draftRecurrenceType}
+            onChange={(e) => setDraftRecurrenceType(e.target.value as RecurrenceType)}
+            className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg"
+          >
+            <option value="none">once</option>
+            <option value="weekly">weekly</option>
+            <option value="monthly">monthly</option>
+          </select>
+          {draftRecurrenceType !== "none" && (
+            <input
+              type="text"
+              value={draftRecurrenceDays.join(",")}
+              onChange={(e) =>
+                setDraftRecurrenceDays(
+                  e.target.value
+                    .split(",")
+                    .map((v) => Number(v.trim()))
+                    .filter((v) => Number.isFinite(v) && v >= 0 && v <= (draftRecurrenceType === "weekly" ? 6 : 31)),
+                )
+              }
+              placeholder={draftRecurrenceType === "weekly" ? "Weekdays 0-6 (e.g. 1,3,5)" : "Month days 1-31 (e.g. 1,15)"}
+              className="bg-black/40 border border-white/10 px-2 py-2 text-xs text-white rounded-lg"
+            />
+          )}
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onCancel} className="px-4 py-2 border border-white/20 text-xs uppercase tracking-widest text-white/70 rounded-lg">Cancel</button>
+          <button type="submit" className="px-4 py-2 bg-white text-black text-xs uppercase tracking-widest font-bold rounded-lg">Create</button>
+        </div>
+      </form>
+    </motion.div>
+  );
+}
+
 function EmptyVault() {
   return (
     <div className="col-span-full py-20 flex flex-col items-center gap-4 border border-dashed border-white/5 text-center">
@@ -303,4 +665,133 @@ function EmptyVault() {
        <p className="text-[10px] uppercase tracking-[0.5em] text-white/20 font-serif italic">The vault is silent... initialize your first protocol.</p>
     </div>
   );
+}
+
+function ProofModal({ onClose, onSubmit }: { onClose: () => void; onSubmit: (proof?: Proof) => void }) {
+  const [preview, setPreview] = useState("");
+  const [fileName, setFileName] = useState("");
+  const [kind, setKind] = useState<"image" | "video">("image");
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 bg-black/80 backdrop-blur-sm z-[100] flex items-center justify-center p-4"
+    >
+      <motion.div
+        initial={{ y: 20, opacity: 0 }}
+        animate={{ y: 0, opacity: 1 }}
+        exit={{ y: 10, opacity: 0 }}
+        className="w-full max-w-xl bg-black border border-white/20 p-6"
+      >
+        <div className="flex justify-between items-start mb-4">
+          <div>
+            <p className="text-[9px] uppercase tracking-[0.3em] text-white/50">Proof of Work</p>
+            <h3 className="text-xl font-serif italic text-white">Attach media evidence</h3>
+          </div>
+          <button onClick={onClose} className="text-white/50 hover:text-white">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <label className="block border border-dashed border-white/30 p-4 cursor-pointer hover:border-white/60 transition-colors">
+          <input
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (!file) return;
+              const url = URL.createObjectURL(file);
+              setPreview(url);
+              setFileName(file.name);
+              setKind(file.type.startsWith("video") ? "video" : "image");
+            }}
+          />
+          <div className="flex items-center gap-2 text-sm text-white/70">
+            <Upload className="w-4 h-4" />
+            Upload photo/video
+          </div>
+        </label>
+
+        {preview && (
+          <div className="mt-4 border border-white/10 overflow-hidden">
+            {kind === "image" ? (
+              <img src={preview} alt="proof preview" className="w-full max-h-64 object-cover" />
+            ) : (
+              <video src={preview} controls className="w-full max-h-64 object-cover" />
+            )}
+          </div>
+        )}
+
+        <div className="mt-5 flex justify-end gap-2">
+          <button onClick={onClose} className="px-4 py-2 border border-white/20 text-xs uppercase tracking-widest text-white/70">
+            Cancel
+          </button>
+          <button
+            onClick={() => onSubmit(preview ? { kind, name: fileName, url: preview } : undefined)}
+            className="px-4 py-2 bg-white text-black text-xs uppercase tracking-widest font-bold disabled:opacity-40"
+          >
+            Save & Complete
+          </button>
+        </div>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+function formatHour(hour24: number) {
+  const suffix = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = ((hour24 + 11) % 12) + 1;
+  return `${hour12}:00 ${suffix}`;
+}
+
+function formatTime(value: string) {
+  if (!value) return "--:--:--";
+  return value;
+}
+
+function normalizeScheduleTime(value: unknown) {
+  if (typeof value === "string" && /^\d{2}:\d{2}:\d{2}$/.test(value)) return value;
+  if (typeof value === "string" && /^\d{2}:\d{2}$/.test(value)) return `${value}:00`;
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const hour = Math.min(23, Math.max(0, Math.floor(value)));
+    return `${String(hour).padStart(2, "0")}:00:00`;
+  }
+  return "09:00:00";
+}
+
+function todayISODate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function normalizeTaskDate(value: unknown) {
+  if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  return todayISODate();
+}
+
+function isoForDisplayedDate(baseMonthDate: Date, day: number) {
+  const d = new Date(baseMonthDate.getFullYear(), baseMonthDate.getMonth(), day);
+  return d.toISOString().slice(0, 10);
+}
+
+function occursOnDate(
+  goalId: string,
+  date: Date,
+  dateById: Record<string, string>,
+  recurrenceById: Record<string, { type: RecurrenceType; days: number[] }>,
+) {
+  const base = normalizeTaskDate(dateById[goalId]);
+  const recurrence = recurrenceById[goalId] ?? { type: "none", days: [] };
+  const dateISO = date.toISOString().slice(0, 10);
+  if (recurrence.type === "none") {
+    return base === dateISO;
+  }
+  if (recurrence.type === "weekly") {
+    const weekDays = recurrence.days.length ? recurrence.days : [new Date(base).getDay()];
+    return weekDays.includes(date.getDay());
+  }
+  const monthDays = recurrence.days.length ? recurrence.days : [new Date(base).getDate()];
+  return monthDays.includes(date.getDate());
 }
